@@ -2366,6 +2366,7 @@ public class MainActivity extends Activity {
         Button btnPresetOpenRouter = dialog.findViewById(R.id.btn_preset_openrouter);
         Button btnPresetCerebras = dialog.findViewById(R.id.btn_preset_cerebras);
 
+        Button btnPromptSmartScene = dialog.findViewById(R.id.btn_prompt_preset_smartscene);
         Button btnPromptCasual = dialog.findViewById(R.id.btn_prompt_preset_casual);
         Button btnPromptFormal = dialog.findViewById(R.id.btn_prompt_preset_formal);
         Button btnPromptWibu = dialog.findViewById(R.id.btn_prompt_preset_wibu);
@@ -2444,19 +2445,24 @@ public class MainActivity extends Activity {
             TvFocusHelper.attachFocusScale(btnPresetCerebras, 1.05f, 4f);
         }
 
+        if (btnPromptSmartScene != null) {
+            btnPromptSmartScene.setOnClickListener(v -> {
+                if (etPrompt != null) etPrompt.setText("Smart Scene adaptif: kerajaan/militer tetap baku sopan (saya/Anda); santai/sekolah pakai dialog luwes (aku/kamu, nggak, udah); musuh/kasar bernada tegas. Koreksi kata aneh draf GTX+ & jaga honorifik.");
+            });
+        }
         if (btnPromptCasual != null) {
             btnPromptCasual.setOnClickListener(v -> {
-                if (etPrompt != null) etPrompt.setText("Gaya bahasa santai & casual anak muda (gunakan aku-kamu / gue-lu secara luwes sesuai karakter). Pertahankan istilah anime populer.");
+                if (etPrompt != null) etPrompt.setText("Perhalus kalimat kaku atau kata aneh dari draf GTX+ menjadi dialog santai anak muda (aku-kamu / gue-lu secara luwes sesuai karakter). Pertahankan istilah anime populer.");
             });
         }
         if (btnPromptFormal != null) {
             btnPromptFormal.setOnClickListener(v -> {
-                if (etPrompt != null) etPrompt.setText("Gunakan bahasa Indonesia baku, sopan, dan terstruktur baik. Hindari bahasa gaul/slang.");
+                if (etPrompt != null) etPrompt.setText("Koreksi kalimat yang terasa aneh pada draf GTX+ menjadi bahasa Indonesia baku, sopan, dan terstruktur baik. Hindari bahasa gaul/slang.");
             });
         }
         if (btnPromptWibu != null) {
             btnPromptWibu.setOnClickListener(v -> {
-                if (etPrompt != null) etPrompt.setText("Pertahankan honorifik bahasa Jepang (-san, -kun, -chan, Senpai, Sensei, Sama), nama jurus/sihir, dan istilah anime tanpa diterjemahkan.");
+                if (etPrompt != null) etPrompt.setText("Perbaiki terjemahan draf GTX+ yang terdengar aneh, namun pertahankan honorifik bahasa Jepang (-san, -kun, -chan, Senpai, Sensei, Sama), nama jurus/sihir, dan istilah anime tanpa diterjemahkan.");
             });
         }
         if (btnPromptReset != null) {
@@ -2972,9 +2978,7 @@ public class MainActivity extends Activity {
         }
 
         tvSectionTitle.setText(title);
-        if (layoutPagination != null) {
-            layoutPagination.setVisibility("riwayat".equals(currentView) || "jadwal".equals(currentView) || "favorit".equals(currentView) ? View.GONE : View.VISIBLE);
-        }
+        setPaginationBarVisible(!"riwayat".equals(currentView) && !"jadwal".equals(currentView) && !"favorit".equals(currentView));
 
         final String cacheKey = currentView + ":" + currentPage + ":" + currentGenre + ":" + currentSeasonName + ":" + currentSeasonYear + ":" + currentScheduleDay + ":" + filterCatalogSort + ":" + filterCatalogYear + ":" + filterCatalogSeason + ":" + filterCatalogMonth + ":" + filterCatalogType + ":" + filterCatalogStatus + ":safe=" + (safeModeActive ? "1" : "0");
         final boolean canCache = !"cari".equals(currentView) && !"riwayat".equals(currentView) && !"favorit".equals(currentView);
@@ -3085,7 +3089,7 @@ public class MainActivity extends Activity {
                         if (rvGrid != null) rvGrid.setAlpha(1.0f);
                         showCommandOutput("> tatap$ [ERROR] " + err, true);
                         if (adapter.getItemCount() == 0) {
-                            if (layoutPagination != null) layoutPagination.setVisibility(View.GONE);
+                            setPaginationBarVisible(false);
                             if (layoutEmptyState != null) {
                                 layoutEmptyState.setVisibility(View.VISIBLE);
                                 if (rvGrid != null) rvGrid.setVisibility(View.GONE);
@@ -3104,7 +3108,7 @@ public class MainActivity extends Activity {
                     if (rvGrid != null) rvGrid.setAlpha(1.0f);
                     showCommandOutput("> tatap$ [ERROR] Gagal terhubung: " + e.getMessage(), true);
                     if (adapter.getItemCount() == 0) {
-                        if (layoutPagination != null) layoutPagination.setVisibility(View.GONE);
+                        setPaginationBarVisible(false);
                         if (layoutEmptyState != null) {
                             layoutEmptyState.setVisibility(View.VISIBLE);
                             if (rvGrid != null) rvGrid.setVisibility(View.GONE);
@@ -3115,6 +3119,18 @@ public class MainActivity extends Activity {
                 });
             }
         }).start();
+    }
+
+    private void setPaginationBarVisible(boolean visible) {
+        if (TvFocusHelper.isTv(this)) {
+            if (layoutPagination != null) {
+                layoutPagination.setVisibility(visible ? View.VISIBLE : View.GONE);
+            }
+        } else {
+            int vis = visible ? View.VISIBLE : View.INVISIBLE;
+            if (btnPrevPage != null) btnPrevPage.setVisibility(vis);
+            if (btnNextPage != null) btnNextPage.setVisibility(vis);
+        }
     }
 
     private void renderAnimeData(List<JSONObject> list, int count) {
@@ -3164,8 +3180,8 @@ public class MainActivity extends Activity {
         }
 
         if (count == 0) {
-            if (layoutPagination != null && currentPage == 1) {
-                layoutPagination.setVisibility(View.GONE);
+            if (currentPage == 1) {
+                setPaginationBarVisible(false);
             }
             if (layoutEmptyState != null) {
                 layoutEmptyState.setVisibility(View.VISIBLE);
@@ -3186,8 +3202,8 @@ public class MainActivity extends Activity {
             }
             if (rvGrid != null) rvGrid.setVisibility(View.GONE);
         } else {
-            if (layoutPagination != null && !"riwayat".equals(currentView) && !"jadwal".equals(currentView) && !"favorit".equals(currentView)) {
-                layoutPagination.setVisibility(View.VISIBLE);
+            if (!"riwayat".equals(currentView) && !"jadwal".equals(currentView) && !"favorit".equals(currentView)) {
+                setPaginationBarVisible(true);
             }
             if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.GONE);
             if (rvGrid != null) {

@@ -202,7 +202,7 @@
         android:visibility="gone" />
 
     <!-- Floating Skip Opening / Ending Button -->
-    <Button
+        <Button
         android:id="@+id/btn_skip_op_ed"
         android:layout_width="wrap_content"
         android:layout_height="38dp"
@@ -211,8 +211,8 @@
         android:layout_marginBottom="72dp"
         android:backgroundTint="@color/hud_background"
         app:strokeColor="@color/text_accent"
-        app:strokeWidth="1.5dp"
-        app:cornerRadius="4dp"
+        app:strokeWidth="1.2dp"
+        app:cornerRadius="10dp"
         app:icon="@drawable/ic_skip_next"
         app:iconTint="@color/text_accent"
         app:iconPadding="5dp"
@@ -245,10 +245,10 @@
 
         <ImageButton
             android:id="@+id/btn_player_back"
-            android:layout_width="42dp"
-            android:layout_height="42dp"
-            android:padding="8dp"
-            android:background="@drawable/bg_exo_icon_btn"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:padding="10dp"
+            android:background="@drawable/bg_btn_back"
             android:src="@drawable/ic_arrow_back"
             android:focusable="true"
             app:tint="@color/text_primary"
@@ -436,8 +436,8 @@
         android:layout_marginStart="24dp"
         android:backgroundTint="@color/hud_background"
         app:strokeColor="@color/text_accent"
-        app:strokeWidth="1.5dp"
-        app:cornerRadius="4dp"
+        app:strokeWidth="1.2dp"
+        app:cornerRadius="10dp"
         app:icon="@drawable/ic_lock"
         app:iconTint="@color/text_accent"
         app:iconPadding="6dp"
@@ -479,10 +479,11 @@
 
                 <ImageButton
                     android:id="@+id/btn_portrait_back"
-                    android:layout_width="38dp"
-                    android:layout_height="38dp"
-                    android:layout_marginEnd="8dp"
-                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:padding="10dp"
+                    android:layout_marginEnd="10dp"
+                    android:background="@drawable/bg_btn_back"
                     android:src="@drawable/ic_arrow_back"
                     android:contentDescription="Kembali"
                     app:tint="@color/text_primary" />

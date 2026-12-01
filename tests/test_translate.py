@@ -507,6 +507,202 @@ def test_api_translate_providers_endpoint():
     assert "cerebras" in data["data"]
 
 
+def test_tlc_refine_system_prompt_and_parse_id_lines():
+    """Memverifikasi prompt TLC mode 2-tahap dan pembersihan output 'N|EN || ID' atau '[ID]'."""
+    prompt_id = T._tlc_refine_system_prompt("English", "id", "Indonesian")
+    assert "TLC" in prompt_id
+    assert "||" in prompt_id
+    assert "FORMAT KELUARAN (WAJIB):" in prompt_id
+
+    prompt_custom = T._tlc_refine_system_prompt(
+        "English", "id", "Indonesian", custom_prompt="Gunakan gaya lo/gue ala anak tongkrongan."
+    )
+    assert "INSTRUKSI KHUSUS & GAYA DARI PENGGUNA (PRIORITAS TINGGI):" in prompt_custom
+    assert "lo/gue" in prompt_custom
+
+    prompt_smart_scene = T._tlc_refine_system_prompt(
+        "English", "id", "Indonesian",
+        custom_prompt="Smart Scene adaptif: kerajaan/militer tetap baku sopan (saya/Anda); santai/sekolah pakai dialog luwes (aku/kamu, nggak, udah); musuh/kasar bernada tegas. Koreksi kata aneh draf GTX+ & jaga honorifik.",
+    )
+    assert "FORMAT KELUARAN (WAJIB):" in prompt_smart_scene
+    assert "Smart Scene adaptif:" in prompt_smart_scene
+
+    raw = (
+        "1|How are you? || Kamu gimana kabarnya?\n"
+        "2|[ID] Aku nggak apa-apa kok!\n"
+        "3|DRAFT: Ayo kita berangkat sekarang.\n"
+    )
+    parsed = T._parse_id_lines(raw, {1, 2, 3})
+    assert parsed == {
+        1: "Kamu gimana kabarnya?",
+        2: "Aku nggak apa-apa kok!",
+        3: "Ayo kita berangkat sekarang.",
+    }
+
+
+def test_call_openai_translate_two_stage_tlc_refine(monkeypatch):
+    """Memastikan call_openai_translate dengan draft_cues mengirim format EN || GTX+,
+    melewati cue non-alfabet tanpa request LLM, dan memakai draf GTX+ jika ada baris hilang."""
+    captured_payloads = []
+    gtx_called = {"count": 0}
+
+    async def fake_chat(client, apiurl, headers, payload):
+        captured_payloads.append(payload)
+        # Hanya koreksi id 1, sengaja lewatkan id 3 untuk menguji fallback langsung ke draft_cues
+        return "1|Ngapain kamu di sini?"
+
+    async def fake_gtx(*args, **kwargs):
+        gtx_called["count"] += 1
+        return []
+
+    monkeypatch.setattr(T, "_chat_completion", fake_chat)
+    monkeypatch.setattr(T, "call_gtx_translate", fake_gtx)
+
+    cues = [
+        {"start": 0.0, "end": 1.5, "text": "What are you doing here?"},
+        {"start": 1.6, "end": 2.2, "text": "...?!"},
+        {"start": 2.3, "end": 4.0, "text": "Let's head back to the guild."},
+    ]
+    drafts = [
+        {"start": 0.0, "end": 1.5, "text": "Apa yang kamu lakukan di sini?"},
+        {"start": 1.6, "end": 2.2, "text": "...?!"},
+        {"start": 2.3, "end": 4.0, "text": "Ayo kembali ke guild."},
+    ]
+
+    out, stats = asyncio.run(
+        T.call_openai_translate(
+            cues, "en", "id", "k", "llama-3.3-70b-versatile", "https://api.groq.com/openai/v1",
+            draft_cues=drafts,
+        )
+    )
+    assert gtx_called["count"] == 0
+    assert stats["mode"] == "tlc_refine"
+    assert stats["skipped_lines"] == 1
+    assert stats["llm_lines"] == 1
+    assert stats["gtx_lines"] == 2  # 1 skipped + 1 missing fallback ke draf GTX+
+    assert out[0]["text"] == "Ngapain kamu di sini?"
+    assert out[1]["text"] == "...?!"
+    assert out[2]["text"] == "Ayo kembali ke guild."
+
+    user_msg = captured_payloads[0]["messages"][1]["content"]
+    assert "1|What are you doing here? || Apa yang kamu lakukan di sini?" in user_msg
+    assert "3|Let's head back to the guild. || Ayo kembali ke guild." in user_msg
+    assert "2|...?!" not in user_msg
+    assert len(captured_payloads) == 1  # Selektif TLC: cukup 1 pass tanpa retry baris yang sengaja dilewati
+
+
+def test_tlc_noop_ok_and_503_model_rotation(monkeypatch):
+    """Memastikan respons '0|OK' (semua draf sudah bagus) dianggap sukses tanpa retry,
+    HTTP 503 langsung memutar ke model cadangan berikutnya, dan cooldown mencegah retry model 503 di chunk berikutnya."""
+    T._MODEL_COOLDOWN.clear()
+    models_tried = []
+
+    class DummyResp:
+        def __init__(self, status_code, data=None, text=""):
+            self.status_code = status_code
+            self._data = data or {}
+            self.text = text
+
+        def json(self):
+            return self._data
+
+    class DummyClient:
+        async def post(self, url, json=None, headers=None):
+            m = json["model"]
+            models_tried.append((m, json.get("reasoning_effort")))
+            if m == "gemini-3.1-flash-lite":
+                return DummyResp(503, {"error": {"message": "high demand"}}, "high demand")
+            return DummyResp(200, {"choices": [{"message": {"content": "0|OK"}}]})
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(T._httpx, "AsyncClient", lambda *a, **kw: DummyClient())
+
+    cues = [{"start": 0.0, "end": 1.5, "text": "Good morning!"}]
+    drafts = [{"start": 0.0, "end": 1.5, "text": "Selamat pagi!"}]
+    try:
+        out, stats = asyncio.run(
+            T.call_openai_translate(
+                cues, "en", "id", "AIzaDummyKey", "gemini-3.1-flash-lite",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                draft_cues=drafts,
+            )
+        )
+        assert models_tried == [
+            ("gemini-3.1-flash-lite", "none"),
+            ("gemini-3.5-flash-lite", "none"),
+        ]
+        assert out[0]["text"] == "Selamat pagi!"
+        assert stats["gtx_lines"] == 1
+
+        # Chunk kedua: gemini-3.1-flash-lite sedang cooldown -> langsung hit gemini-3.5-flash-lite
+        models_tried.clear()
+        asyncio.run(
+            T.call_openai_translate(
+                cues, "en", "id", "AIzaDummyKey", "gemini-3.1-flash-lite",
+                "https://generativelanguage.googleapis.com/v1beta/openai",
+                draft_cues=drafts,
+            )
+        )
+        assert models_tried == [("gemini-3.5-flash-lite", "none")]
+    finally:
+        T._MODEL_COOLDOWN.clear()
+
+
+
+def test_translate_with_fallback_two_stage_order_and_zero_retry(monkeypatch):
+    """Memastikan _translate_with_fallback(mode='ai') menjalankan GTX+ terlebih dahulu lalu AI TLC,
+    dan saat AI error langsung memakai draf GTX+ Tahap 1 tanpa memanggil GTX+ dua kali."""
+    import main as M
+
+    call_order = []
+
+    async def fake_gtx(cues, src="en", tgt="id", timeout=20.0, mode="gtx+"):
+        call_order.append(("gtx", mode))
+        return [{**c, "text": f"draf:{c['text']}"} for c in cues]
+
+    async def fake_llm_enabled():
+        return True
+
+    async def fake_get_setting(k, default=""):
+        return {"translate_apikey": "gsk_test", "translate_model": "llama-3.3-70b-versatile"}.get(k, default)
+
+    async def fake_openai_ok(cues, src, tgt, apikey, model, apiurl, custom_prompt="", draft_cues=None):
+        call_order.append(("ai", bool(draft_cues)))
+        assert draft_cues is not None
+        return ([{**d, "text": f"ai:{d['text']}"} for d in draft_cues], {"model": model, "mode": "tlc_refine"})
+
+    monkeypatch.setattr("api.translate.call_gtx_translate", fake_gtx)
+    monkeypatch.setattr("api.translate.call_openai_translate", fake_openai_ok)
+    monkeypatch.setattr(M, "_llm_enabled", fake_llm_enabled)
+    monkeypatch.setattr(M, "get_setting", fake_get_setting)
+
+    cues = [{"start": 0.0, "end": 1.0, "text": "Hello"}]
+    res_ok = asyncio.run(M._translate_with_fallback(cues, "en", "id", requested_mode="ai"))
+    assert call_order == [("gtx", "gtx+"), ("ai", True)]
+    assert res_ok["engine"] == "ai"
+    assert res_ok["cues"][0]["text"] == "ai:draf:Hello"
+
+    # Uji saat AI gagal: TIDAK boleh memanggil call_gtx_translate ulang!
+    call_order.clear()
+
+    async def fake_openai_fail(*args, **kwargs):
+        call_order.append(("ai_fail", True))
+        raise RuntimeError("Rate limit 429")
+
+    monkeypatch.setattr("api.translate.call_openai_translate", fake_openai_fail)
+    res_fallback = asyncio.run(M._translate_with_fallback(cues, "en", "id", requested_mode="ai"))
+    assert call_order == [("gtx", "gtx+"), ("ai_fail", True)]
+    assert res_fallback["engine"] == "gtx+"
+    assert res_fallback["ai_failed"] is True
+    assert res_fallback["cues"][0]["text"] == "draf:Hello"
+
+
+
 
 
 

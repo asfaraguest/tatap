@@ -55,7 +55,7 @@ def test_android_exoplayer_layout_and_timebar_polish():
     assert '@drawable/bg_ripple_seek_left' in xml_text
     assert '@drawable/bg_ripple_seek_right' in xml_text
     assert '@+id/layout_legacy_top_pills' in xml_text
-    assert '@drawable/bg_exo_icon_btn' in xml_text
+    assert '@drawable/bg_btn_back' in xml_text
     assert 'app:show_subtitle_button="true"' in xml_text
     assert 'app:show_vr_button="true"' in xml_text
 

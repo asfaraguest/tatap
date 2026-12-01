@@ -3204,13 +3204,20 @@ public class PlayerActivity extends Activity {
             String encodedRef = URLEncoder.encode(effectiveRef, "UTF-8");
 
             // Jika memilih terjemahan (AIGTX / AI / GTX) dan cues belum dimuat:
-            // Unduh dulu subtitle sumber (English/Native) secara instan (0.5s) agar penonton tidak mengalami black screen / tanpa sub.
+            // - Mode AI: langsung muat subtitle GTX+ instan (~2-4s) sambil menunggu penyempurnaan AI 2-tahap.
+            // - Mode lain: unduh subtitle sumber (English/Native) secara instan agar tidak ada black screen.
             if (!subModeParam.isEmpty() && currentCues.isEmpty() && enSourceSubUrl != null && !enSourceSubUrl.isEmpty() && !forceRefresh) {
-                String rawSubUrl = "http://127.0.0.1:8767/api/player/sub?url=" + URLEncoder.encode(enSourceSubUrl, "UTF-8")
-                        + "&referer=" + encodedRef
-                        + "&src=" + URLEncoder.encode(srcParam, "UTF-8")
-                        + "&lang=" + URLEncoder.encode(srcParam, "UTF-8");
-                loadSubtitlesAsync(rawSubUrl, true);
+                String fallbackSrcUrl = "ai".equals(subModeParam) && activeSubUrl != null && !activeSubUrl.contains("/api/player/sub_custom")
+                        ? "http://127.0.0.1:8767/api/player/sub?url=" + encodedSubUrl
+                            + "&referer=" + encodedRef
+                            + "&src=" + URLEncoder.encode(srcParam, "UTF-8")
+                            + "&lang=" + URLEncoder.encode(activeSubLang, "UTF-8")
+                            + "&mode=gtx%2B"
+                        : "http://127.0.0.1:8767/api/player/sub?url=" + URLEncoder.encode(enSourceSubUrl, "UTF-8")
+                            + "&referer=" + encodedRef
+                            + "&src=" + URLEncoder.encode(srcParam, "UTF-8")
+                            + "&lang=" + URLEncoder.encode(srcParam, "UTF-8");
+                loadSubtitlesAsync(fallbackSrcUrl, true);
             }
 
             // Bangun URL utama untuk terjemahan atau subtitle yang dipilih
@@ -3256,8 +3263,8 @@ public class PlayerActivity extends Activity {
             try {
                 conn = (HttpURLConnection) new URL(subUrl).openConnection();
                 conn.setConnectTimeout(15000);
-                // Beri waktu cukup (80 detik) bila translasi baru pertama kali dijalankan
-                conn.setReadTimeout(isImmediateFallback ? 12000 : 80000);
+                // Beri waktu cukup (80 detik) bila translasi baru pertama kali dijalankan; fallback instan 20s agar GTX+ sempat selesai
+                conn.setReadTimeout(isImmediateFallback ? 20000 : 80000);
                 conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124.0.0.0");
                 conn.setInstanceFollowRedirects(true);
 
@@ -4570,6 +4577,7 @@ public class PlayerActivity extends Activity {
         Button btnPresetOpenRouter = dialog.findViewById(R.id.btn_preset_openrouter);
         Button btnPresetCerebras = dialog.findViewById(R.id.btn_preset_cerebras);
 
+        Button btnPromptSmartScene = dialog.findViewById(R.id.btn_prompt_preset_smartscene);
         Button btnPromptCasual = dialog.findViewById(R.id.btn_prompt_preset_casual);
         Button btnPromptFormal = dialog.findViewById(R.id.btn_prompt_preset_formal);
         Button btnPromptWibu = dialog.findViewById(R.id.btn_prompt_preset_wibu);
@@ -4639,19 +4647,24 @@ public class PlayerActivity extends Activity {
             TvFocusHelper.attachFocusScale(btnPresetCerebras, 1.05f, 4f);
         }
 
+        if (btnPromptSmartScene != null) {
+            btnPromptSmartScene.setOnClickListener(v -> {
+                if (etPrompt != null) etPrompt.setText("Smart Scene adaptif: kerajaan/militer tetap baku sopan (saya/Anda); santai/sekolah pakai dialog luwes (aku/kamu, nggak, udah); musuh/kasar bernada tegas. Koreksi kata aneh draf GTX+ & jaga honorifik.");
+            });
+        }
         if (btnPromptCasual != null) {
             btnPromptCasual.setOnClickListener(v -> {
-                if (etPrompt != null) etPrompt.setText("Gaya bahasa santai & casual anak muda (gunakan aku-kamu / gue-lu secara luwes sesuai karakter). Pertahankan istilah anime populer.");
+                if (etPrompt != null) etPrompt.setText("Perhalus kalimat kaku atau kata aneh dari draf GTX+ menjadi dialog santai anak muda (aku-kamu / gue-lu secara luwes sesuai karakter). Pertahankan istilah anime populer.");
             });
         }
         if (btnPromptFormal != null) {
             btnPromptFormal.setOnClickListener(v -> {
-                if (etPrompt != null) etPrompt.setText("Gunakan bahasa Indonesia baku, sopan, dan terstruktur baik. Hindari bahasa gaul/slang.");
+                if (etPrompt != null) etPrompt.setText("Koreksi kalimat yang terasa aneh pada draf GTX+ menjadi bahasa Indonesia baku, sopan, dan terstruktur baik. Hindari bahasa gaul/slang.");
             });
         }
         if (btnPromptWibu != null) {
             btnPromptWibu.setOnClickListener(v -> {
-                if (etPrompt != null) etPrompt.setText("Pertahankan honorifik bahasa Jepang (-san, -kun, -chan, Senpai, Sensei, Sama), nama jurus/sihir, dan istilah anime tanpa diterjemahkan.");
+                if (etPrompt != null) etPrompt.setText("Perbaiki terjemahan draf GTX+ yang terdengar aneh, namun pertahankan honorifik bahasa Jepang (-san, -kun, -chan, Senpai, Sensei, Sama), nama jurus/sihir, dan istilah anime tanpa diterjemahkan.");
             });
         }
         if (btnPromptReset != null) {

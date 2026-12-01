@@ -3226,25 +3226,34 @@ function prioritizeChunkForTime(currentTime){
   if(targetCueIdx < 0 && cues.length > 0) targetCueIdx = cues.length - 1;
   if(targetCueIdx < 0) return;
 
-  for(var j = 0; j < chunks.length; j++){
-    if(targetCueIdx >= chunks[j].lo && targetCueIdx < chunks[j].hi){
-      if(chunks[j].status === "pending"){
-        var targetChunk = chunks.splice(j, 1)[0];
-        var firstPending = -1;
-        for(var p = 0; p < chunks.length; p++){
-          if(chunks[p].status === "pending"){
-            firstPending = p;
-            break;
+  function _movePendingChunk(statusKey){
+    for(var j = 0; j < chunks.length; j++){
+      if(targetCueIdx >= chunks[j].lo && targetCueIdx < chunks[j].hi){
+        if(chunks[j][statusKey] === "pending"){
+          var targetChunk = chunks.splice(j, 1)[0];
+          var firstPending = -1;
+          for(var p = 0; p < chunks.length; p++){
+            if(chunks[p][statusKey] === "pending"){
+              firstPending = p;
+              break;
+            }
+          }
+          if(firstPending >= 0){
+            chunks.splice(firstPending, 0, targetChunk);
+          } else {
+            chunks.push(targetChunk);
           }
         }
-        if(firstPending >= 0){
-          chunks.splice(firstPending, 0, targetChunk);
-        } else {
-          chunks.push(targetChunk);
-        }
+        break;
       }
-      break;
     }
+  }
+
+  if(cur._subChunkState.isTwoStage){
+    _movePendingChunk("gtxStatus");
+    _movePendingChunk("aiStatus");
+  } else {
+    _movePendingChunk("status");
   }
 }
 
@@ -3275,24 +3284,44 @@ function startProgressiveChunkTranslate(sourceUrl, originalTrackUrl, mode, token
       return;
     }
 
-    // 2. Cache Miss: Ambil teks sumber asli (English)
+    // 2. Cache Miss: Ambil teks sumber asli (English) — dan bila mode AI, cek cache GTX+ secara paralel
     var rawQs = "url=" + encodeURIComponent(sourceUrl) + "&referer=" + encodeURIComponent(ref) + "&lang=en&src=en";
-    fetch("/api/player/sub?" + rawQs).then(function(r){
+    var rawPromise = fetch("/api/player/sub?" + rawQs).then(function(r){
       if(!r.ok) throw new Error("Gagal mengunduh subtitle sumber (HTTP " + r.status + ")");
       return r.text();
-    }).then(function(rawVttText){
+    });
+
+    var gtxCachePromise = (mode === "ai")
+      ? fetch("/api/player/sub?url=" + encodeURIComponent(sourceUrl) + "&referer=" + encodeURIComponent(ref) + "&lang=id&mode=gtx%2B&check_cache=true")
+          .then(function(r){ return r.ok ? r.text() : null; })
+          .catch(function(){ return null; })
+      : Promise.resolve(null);
+
+    Promise.all([rawPromise, gtxCachePromise]).then(function(pair){
       if(cur.playToken !== token) return;
+      var rawVttText = pair[0];
+      var cachedGtxText = pair[1];
       var rawCues = parseVtt(rawVttText);
       if(!rawCues || !rawCues.length){
         toast("Subtitle sumber kosong", 3000);
         return;
       }
 
-      // Tandai semua cue belum diterjemahkan (akan menampilkan '[Menerjemahkan...]')
+      var cachedGtxCues = cachedGtxText ? parseVtt(cachedGtxText) : null;
+      var hasCachedGtx = !!(cachedGtxCues && cachedGtxCues.length === rawCues.length);
+
       for(var i = 0; i < rawCues.length; i++){
-        rawCues[i].translated = false;
         rawCues[i].origHtml = rawCues[i].html;
         rawCues[i].origPlain = rawCues[i].plain;
+        if(hasCachedGtx){
+          var gPlain = cachedGtxCues[i].plain || "";
+          rawCues[i].html = cachedGtxCues[i].html || esc(gPlain).replace(/\n/g, "<br>");
+          rawCues[i].plain = gPlain;
+          rawCues[i].draftPlain = gPlain;
+          rawCues[i].translated = true;
+        } else {
+          rawCues[i].translated = false;
+        }
       }
       cur.cues = rawCues;
       paintCue();
@@ -3305,8 +3334,287 @@ function startProgressiveChunkTranslate(sourceUrl, originalTrackUrl, mode, token
           index: chunks.length,
           lo: cIdx,
           hi: Math.min(cur.cues.length, cIdx + CHUNK_SIZE),
-          status: "pending"
+          status: "pending",
+          gtxStatus: hasCachedGtx ? "done" : "pending",
+          aiStatus: "pending"
         });
+      }
+
+      // Mode AI 2-Tahap: GTX+ instan dahulu -> AI menyempurnakan kalimat & kata aneh
+      if(mode === "ai"){
+        if(hasCachedGtx){
+          syncNativeTextTrack(cachedGtxText, cur.cues, "id");
+        }
+        var aiChunkState = {
+          token: token,
+          url: sourceUrl,
+          ref: ref,
+          mode: mode,
+          isTwoStage: true,
+          chunks: chunks,
+          aborted: false,
+          activeGtxWorkers: 0,
+          maxGtxWorkers: 3,
+          gtxCompletedCount: hasCachedGtx ? chunks.length : 0,
+          gtxSaved: hasCachedGtx,
+          activeAiWorkers: 0,
+          maxAiWorkers: 2,
+          aiCompletedCount: 0,
+          aiStartedToastShown: false,
+          actualEngine: "ai",
+          aiFailed: false,
+          aiError: ""
+        };
+        cur._subChunkState = aiChunkState;
+
+        function checkGtxStageDone(){
+          if(aiChunkState.aborted || cur.playToken !== token) return;
+          if(!aiChunkState.gtxSaved && aiChunkState.gtxCompletedCount >= chunks.length){
+            aiChunkState.gtxSaved = true;
+            var gtxFullVtt = generateVttWithOffset(cur.cues, 0);
+            syncNativeTextTrack(gtxFullVtt, cur.cues, "id");
+            fetch("/api/player/sub_cache_save", {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({
+                url: sourceUrl,
+                referer: ref,
+                lang: "id",
+                mode: "gtx+",
+                engine: "gtx+",
+                ai_failed: false,
+                vtt_text: gtxFullVtt
+              })
+            }).catch(function(){});
+          }
+        }
+
+        function checkAiStageDone(){
+          if(aiChunkState.aborted || cur.playToken !== token) return;
+          if(aiChunkState.aiCompletedCount >= chunks.length){
+            var fullVtt = generateVttWithOffset(cur.cues, 0);
+            syncNativeTextTrack(fullVtt, cur.cues, "id");
+            fetch("/api/player/sub_cache_save", {
+              method: "POST",
+              headers: {"Content-Type": "application/json"},
+              body: JSON.stringify({
+                url: sourceUrl,
+                referer: ref,
+                lang: "id",
+                mode: "ai",
+                engine: aiChunkState.actualEngine,
+                ai_failed: aiChunkState.aiFailed,
+                vtt_text: fullVtt
+              })
+            }).catch(function(){});
+            if(aiChunkState.aiFailed){
+              var errHint = aiChunkState.aiError ? (" (" + aiChunkState.aiError.slice(0, 60) + ")") : "";
+              toast("⚠️ AI gagal menyempurnakan" + errHint + ", menggunakan hasil GTX+", 4500);
+            } else {
+              toast("✨ Subtitle AI Fansub selesai disempurnakan!", 3500);
+            }
+          }
+        }
+
+        function processGtxQueue(){
+          if(aiChunkState.aborted || cur.playToken !== token) return;
+          if(aiChunkState.gtxCompletedCount >= chunks.length) return;
+
+          while(aiChunkState.activeGtxWorkers < aiChunkState.maxGtxWorkers){
+            var nextGtx = null;
+            for(var g = 0; g < chunks.length; g++){
+              if(chunks[g].gtxStatus === "pending"){
+                nextGtx = chunks[g];
+                break;
+              }
+            }
+            if(!nextGtx) break;
+
+            nextGtx.gtxStatus = "translating";
+            aiChunkState.activeGtxWorkers++;
+
+            (function(chk){
+              var slice = cur.cues.slice(chk.lo, chk.hi).map(function(c){
+                return {start: c.start, end: c.end, text: c.origPlain || c.plain};
+              });
+
+              fetch("/api/player/sub_chunk", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                  cues: slice,
+                  mode: "gtx+",
+                  src: "en",
+                  tgt: "id"
+                })
+              }).then(function(res){
+                return res.json();
+              }).then(function(resData){
+                aiChunkState.activeGtxWorkers--;
+                if(aiChunkState.aborted || cur.playToken !== token) return;
+
+                if(resData && resData.success && resData.data && resData.data.cues){
+                  var trList = resData.data.cues;
+                  for(var k = 0; k < trList.length; k++){
+                    var idx = chk.lo + k;
+                    if(idx < cur.cues.length){
+                      var gText = trList[k].text || "";
+                      cur.cues[idx].draftPlain = gText;
+                      // Hanya perbarui tampilan jika AI belum selesai menulis chunk ini
+                      if(chk.aiStatus !== "done"){
+                        cur.cues[idx].html = esc(gText).replace(/\n/g, "<br>");
+                        cur.cues[idx].plain = gText;
+                        cur.cues[idx].translated = true;
+                      }
+                    }
+                  }
+                } else {
+                  for(var f = chk.lo; f < chk.hi; f++){
+                    cur.cues[f].draftPlain = cur.cues[f].origPlain;
+                    if(chk.aiStatus !== "done"){
+                      cur.cues[f].html = cur.cues[f].origHtml;
+                      cur.cues[f].plain = cur.cues[f].origPlain;
+                      cur.cues[f].translated = true;
+                    }
+                  }
+                }
+                chk.gtxStatus = "done";
+                aiChunkState.gtxCompletedCount++;
+                paintCue();
+                checkGtxStageDone();
+                processGtxQueue();
+                processAiQueue();
+              }).catch(function(){
+                aiChunkState.activeGtxWorkers--;
+                if(aiChunkState.aborted || cur.playToken !== token) return;
+                for(var f = chk.lo; f < chk.hi; f++){
+                  cur.cues[f].draftPlain = cur.cues[f].origPlain;
+                  if(chk.aiStatus !== "done"){
+                    cur.cues[f].html = cur.cues[f].origHtml;
+                    cur.cues[f].plain = cur.cues[f].origPlain;
+                    cur.cues[f].translated = true;
+                  }
+                }
+                chk.gtxStatus = "done";
+                aiChunkState.gtxCompletedCount++;
+                paintCue();
+                checkGtxStageDone();
+                processGtxQueue();
+                processAiQueue();
+              });
+            })(nextGtx);
+          }
+        }
+
+        function processAiQueue(){
+          if(aiChunkState.aborted || cur.playToken !== token) return;
+          if(aiChunkState.aiCompletedCount >= chunks.length) return;
+
+          while(aiChunkState.activeAiWorkers < aiChunkState.maxAiWorkers){
+            // Kelompokkan hingga 3 chunk yang sudah GTX+-ready agar jumlah request ke AI jauh lebih sedikit & cepat
+            var group = [];
+            for(var a = 0; a < chunks.length; a++){
+              if(chunks[a].gtxStatus === "done" && chunks[a].aiStatus === "pending"){
+                group.push(chunks[a]);
+                if(group.length >= 3) break;
+              } else if(group.length > 0){
+                break;
+              }
+            }
+            if(!group.length) break;
+
+            if(!aiChunkState.aiStartedToastShown){
+              aiChunkState.aiStartedToastShown = true;
+              toast("⚡ GTX+ aktif! AI mulai menyempurnakan kalimat di latar...", 3500);
+            }
+
+            for(var gIdx = 0; gIdx < group.length; gIdx++){
+              group[gIdx].aiStatus = "translating";
+            }
+            aiChunkState.activeAiWorkers++;
+
+            (function(chkGroup){
+              var slice = [];
+              for(var gi = 0; gi < chkGroup.length; gi++){
+                var cObj = chkGroup[gi];
+                for(var ci = cObj.lo; ci < cObj.hi; ci++){
+                  var cue = cur.cues[ci];
+                  slice.push({
+                    start: cue.start,
+                    end: cue.end,
+                    text: cue.origPlain || cue.plain,
+                    draft: cue.draftPlain || cue.plain || ""
+                  });
+                }
+              }
+
+              fetch("/api/player/sub_chunk", {
+                method: "POST",
+                headers: {"Content-Type": "application/json"},
+                body: JSON.stringify({
+                  cues: slice,
+                  mode: "ai",
+                  src: "en",
+                  tgt: "id"
+                })
+              }).then(function(res){
+                return res.json();
+              }).then(function(resData){
+                aiChunkState.activeAiWorkers--;
+                if(aiChunkState.aborted || cur.playToken !== token) return;
+
+                if(resData && resData.success && resData.data && resData.data.cues){
+                  if(resData.data.ai_failed){
+                    aiChunkState.aiFailed = true;
+                    if(!aiChunkState.aiError && resData.data.error){
+                      aiChunkState.aiError = resData.data.error;
+                    }
+                  }
+                  if(resData.data.engine){
+                    aiChunkState.actualEngine = resData.data.engine;
+                  }
+                  var aiList = resData.data.cues;
+                  var ptr = 0;
+                  for(var gi = 0; gi < chkGroup.length; gi++){
+                    var cObj = chkGroup[gi];
+                    for(var ci = cObj.lo; ci < cObj.hi; ci++){
+                      if(ptr < aiList.length && ci < cur.cues.length){
+                        var aiText = aiList[ptr].text || "";
+                        cur.cues[ci].html = esc(aiText).replace(/\n/g, "<br>");
+                        cur.cues[ci].plain = aiText;
+                        cur.cues[ci].translated = true;
+                      }
+                      ptr++;
+                    }
+                  }
+                  paintCue();
+                }
+                for(var gi2 = 0; gi2 < chkGroup.length; gi2++){
+                  chkGroup[gi2].aiStatus = "done";
+                  aiChunkState.aiCompletedCount++;
+                }
+                checkAiStageDone();
+                processAiQueue();
+              }).catch(function(){
+                aiChunkState.activeAiWorkers--;
+                if(aiChunkState.aborted || cur.playToken !== token) return;
+                for(var gi2 = 0; gi2 < chkGroup.length; gi2++){
+                  chkGroup[gi2].aiStatus = "done";
+                  aiChunkState.aiCompletedCount++;
+                }
+                checkAiStageDone();
+                processAiQueue();
+              });
+            })(group);
+          }
+        }
+
+        if(hasCachedGtx){
+          processAiQueue();
+        } else {
+          processGtxQueue();
+        }
+        return;
       }
 
       var chunkState = {
@@ -3314,10 +3622,11 @@ function startProgressiveChunkTranslate(sourceUrl, originalTrackUrl, mode, token
         url: sourceUrl,
         ref: ref,
         mode: mode,
+        isTwoStage: false,
         chunks: chunks,
         aborted: false,
         activeWorkers: 0,
-        maxWorkers: (mode === "ai" ? 1 : 2),
+        maxWorkers: 2,
         completedCount: 0,
         actualEngine: mode,
         aiFailed: false,
@@ -3343,11 +3652,7 @@ function startProgressiveChunkTranslate(sourceUrl, originalTrackUrl, mode, token
               vtt_text: fullVtt
             })
           }).catch(function(){});
-          if(mode === "ai" && chunkState.aiFailed){
-            toast("✨ Subtitle Indonesia selesai diterjemahkan (Fallback GTX+)", 3500);
-          } else {
-            toast("✨ Seluruh subtitle Indonesia (" + modeLabel + ") selesai diterjemahkan!", 3500);
-          }
+          toast("✨ Seluruh subtitle Indonesia (" + modeLabel + ") selesai diterjemahkan!", 3500);
         }
       }
 
@@ -3389,12 +3694,6 @@ function startProgressiveChunkTranslate(sourceUrl, originalTrackUrl, mode, token
               if(chunkState.aborted || cur.playToken !== token) return;
 
               if(resData && resData.success && resData.data && resData.data.cues){
-                if(resData.data.ai_failed){
-                  chunkState.aiFailed = true;
-                  if(!chunkState.aiError && resData.data.error){
-                    chunkState.aiError = resData.data.error;
-                  }
-                }
                 if(resData.data.engine){
                   chunkState.actualEngine = resData.data.engine;
                 }
@@ -3414,12 +3713,7 @@ function startProgressiveChunkTranslate(sourceUrl, originalTrackUrl, mode, token
                 paintCue();
 
                 if(chk.index === 0){
-                  if(mode === "ai" && chunkState.aiFailed){
-                    var errHint = chunkState.aiError ? (" (" + chunkState.aiError.slice(0, 60) + ")") : "";
-                    toast("⚠️ AI Fansub gagal" + errHint + ", beralih ke GTX+", 4500);
-                  } else {
-                    toast("Subtitle Indonesia (" + modeLabel + ") siap! Memuat lanjutan di latar...", 3000);
-                  }
+                  toast("Subtitle Indonesia (" + modeLabel + ") siap! Memuat lanjutan di latar...", 3000);
                 }
               } else {
                 // Fallback error untuk chunk ini: tampilkan teks asli daripada freeze
@@ -7613,18 +7907,22 @@ function init(){
     });
   }
 
-  // Custom Prompt Templates
+  // Custom Prompt Templates (Peran AI TLC: koreksi & perhalus draf GTX+)
+  var tplSmartScene = $("btn-tpl-smartscene");
+  if(tplSmartScene) tplSmartScene.addEventListener("click", function(){
+    if($("ai-input-prompt")) $("ai-input-prompt").value = "Smart Scene adaptif: kerajaan/militer tetap baku sopan (saya/Anda); santai/sekolah pakai dialog luwes (aku/kamu, nggak, udah); musuh/kasar bernada tegas. Koreksi kata aneh draf GTX+ & jaga honorifik.";
+  });
   var tplCasual = $("btn-tpl-casual");
   if(tplCasual) tplCasual.addEventListener("click", function(){
-    if($("ai-input-prompt")) $("ai-input-prompt").value = "Gaya bahasa santai & casual anak muda (gunakan aku-kamu / gue-lu secara luwes sesuai karakter). Pertahankan istilah anime populer.";
+    if($("ai-input-prompt")) $("ai-input-prompt").value = "Perhalus kalimat kaku atau kata aneh dari draf GTX+ menjadi dialog santai anak muda (aku-kamu / gue-lu secara luwes sesuai karakter). Pertahankan istilah anime populer.";
   });
   var tplFormal = $("btn-tpl-formal");
   if(tplFormal) tplFormal.addEventListener("click", function(){
-    if($("ai-input-prompt")) $("ai-input-prompt").value = "Gunakan bahasa Indonesia baku, sopan, dan terstruktur baik. Hindari bahasa gaul/slang.";
+    if($("ai-input-prompt")) $("ai-input-prompt").value = "Koreksi kalimat yang terasa aneh pada draf GTX+ menjadi bahasa Indonesia baku, sopan, dan terstruktur baik. Hindari bahasa gaul/slang.";
   });
   var tplWibu = $("btn-tpl-wibu");
   if(tplWibu) tplWibu.addEventListener("click", function(){
-    if($("ai-input-prompt")) $("ai-input-prompt").value = "Pertahankan honorifik bahasa Jepang (-san, -kun, -chan, Senpai, Sensei, Sama), nama jurus/sihir, dan istilah anime tanpa diterjemahkan.";
+    if($("ai-input-prompt")) $("ai-input-prompt").value = "Perbaiki terjemahan draf GTX+ yang terdengar aneh, namun pertahankan honorifik bahasa Jepang (-san, -kun, -chan, Senpai, Sensei, Sama), nama jurus/sihir, dan istilah anime tanpa diterjemahkan.";
   });
   var tplReset = $("btn-tpl-reset");
   if(tplReset) tplReset.addEventListener("click", function(){

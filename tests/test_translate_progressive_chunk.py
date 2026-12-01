@@ -156,8 +156,42 @@ async def test_ai_and_gtxplus_cache_isolation():
         assert "cached-gtx+" in r5.headers.get("X-Translate-Tier", "").lower()
 
 
+@pytest.mark.asyncio
+async def test_sub_chunk_ai_refine_with_draft(monkeypatch):
+    """Memastikan /api/player/sub_chunk meneruskan field 'draft' ke _translate_with_fallback saat tersedia."""
+    captured = {}
+
+    async def fake_translate_with_fallback(cues, src, tgt, requested_mode="gtx", draft_cues=None):
+        captured["draft_cues"] = draft_cues
+        out = [
+            {"start": d["start"], "end": d["end"], "text": f"Refined: {d['text']}"}
+            for d in (draft_cues or cues)
+        ]
+        return {"cues": out, "level": "tier3", "engine": "ai", "model": "gemini-3.1-flash-lite", "mode": "tlc_refine"}
+
+    monkeypatch.setattr(main, "_translate_with_fallback", fake_translate_with_fallback)
+
+    transport = ASGITransport(app=main.app)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        payload = {
+            "cues": [
+                {"start": 0.0, "end": 1.5, "text": "You're kidding me.", "draft": "Kamu bercanda dengan saya."}
+            ],
+            "mode": "ai",
+            "src": "en",
+            "tgt": "id",
+        }
+        res = await client.post("/api/player/sub_chunk", json=payload)
+        assert res.status_code == 200
+        data = res.json()
+        assert data["success"] is True
+        assert captured["draft_cues"] == [{"start": 0.0, "end": 1.5, "text": "Kamu bercanda dengan saya."}]
+        assert data["data"]["cues"][0]["text"] == "Refined: Kamu bercanda dengan saya."
+        assert data["data"]["mode"] == "tlc_refine"
+
+
 def test_frontend_progressive_chunk_components():
-    """Memastikan fungsi dan styling progressive chunking terpasang lengkap di frontend."""
+    """Memastikan fungsi dan styling progressive chunking (termasuk AI 2-tahap) terpasang lengkap di frontend."""
     from pathlib import Path
     root = Path(__file__).resolve().parent.parent
     app_js = (root / "frontend" / "js" / "app.js").read_text(encoding="utf-8")
@@ -167,6 +201,9 @@ def test_frontend_progressive_chunk_components():
     assert "function prioritizeChunkForTime(" in app_js
     assert "/api/player/sub_chunk" in app_js
     assert "/api/player/sub_cache_save" in app_js
+    assert "isTwoStage" in app_js
+    assert "AI mulai menyempurnakan" in app_js
+    assert "selesai disempurnakan" in app_js
     assert "sub-translating" in style_css
     assert "subPulse" in style_css
     assert "[Menerjemahkan...]" in app_js

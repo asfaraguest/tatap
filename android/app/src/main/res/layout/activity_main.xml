@@ -12,11 +12,11 @@
     android:clipToPadding="false"
     android:background="@color/bg_root">
 
-    <!-- Top App Bar / Modern Unified Header (44dp) -->
+    <!-- Top App Bar / Modern Unified Header with Search (54dp) -->
     <LinearLayout
         android:id="@+id/layout_header_root"
         android:layout_width="match_parent"
-        android:layout_height="44dp"
+        android:layout_height="54dp"
         android:orientation="horizontal"
         android:gravity="center_vertical"
         android:background="@color/bg_root"
@@ -55,21 +55,49 @@
                 android:letterSpacing="0.02" />
         </LinearLayout>
 
-        <View
+        <!-- Fluid Search Bar (Berdampingan dengan Judul Apps) -->
+        <LinearLayout
+            android:id="@+id/layout_search_box"
             android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:background="@drawable/bg_search_box"
+            android:gravity="center_vertical"
+            android:paddingHorizontal="10dp">
 
-        <!-- Subtitle on Top Header Bar -->
-        <TextView
-            android:id="@+id/tv_header_sub"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="『 公式配信 / OFFICIAL 』"
-            android:textColor="@color/text_dim"
-            android:textSize="10sp"
-            android:fontFamily="sans-serif-medium"
-            android:letterSpacing="0.02" />
+            <EditText
+                android:id="@+id/et_search"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_weight="1"
+                android:background="@null"
+                android:drawableStart="@drawable/ic_search"
+                android:drawablePadding="6dp"
+                android:drawableTint="#64748B"
+                android:paddingStart="2dp"
+                android:hint="Cari anime / :command"
+                android:textColorHint="@color/text_hint"
+                android:textColor="@color/text_primary"
+                android:textSize="@dimen/text_body_medium"
+                android:fontFamily="sans-serif"
+                android:imeOptions="actionSearch"
+                android:inputType="text"
+                android:singleLine="true" />
+
+            <!-- Clear Search Button -->
+            <TextView
+                android:id="@+id/btn_clear_search"
+                android:layout_width="24dp"
+                android:layout_height="24dp"
+                android:gravity="center"
+                android:drawableStart="@drawable/ic_close"
+                android:drawableTint="#64748B"
+                android:padding="4dp"
+                android:visibility="gone"
+                android:clickable="true"
+                android:focusable="true"
+                android:background="?attr/selectableItemBackgroundBorderless" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Command Execution Feedback Banner -->
@@ -521,9 +549,6 @@
             android:textSize="@dimen/text_subhead"
             android:fontFamily="sans-serif-medium"
             android:visibility="gone" />
-            android:textSize="@dimen/text_subhead"
-            android:fontFamily="sans-serif-medium"
-            android:visibility="gone" />
 
         <TextView
             android:id="@+id/tv_item_count"
@@ -561,7 +586,7 @@
                     android:layout_height="match_parent"
                     android:paddingHorizontal="9dp"
                     android:paddingTop="2dp"
-                    android:paddingBottom="64dp"
+                    android:paddingBottom="12dp"
                     android:clipToPadding="false"
                     android:clipChildren="false"
                     android:layoutAnimation="@anim/grid_layout_animation"
@@ -653,167 +678,102 @@
         </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
     </FrameLayout>
 
-    <!-- DOCKED BOTTOM MENU CONTAINER (Docked Menu di Bawah - Full Anime) -->
+    <!-- MERGED BOTTOM DOCK (Japanese Modern Black Minimalist — Selaras Top Header) -->
     <LinearLayout
         android:id="@+id/layout_bottom_dock"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
+        android:layout_height="52dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical"
         android:background="@drawable/bg_bottom_dock"
-        android:elevation="8dp"
-        android:paddingHorizontal="12dp"
-        android:paddingTop="8dp"
-        android:paddingBottom="10dp">
+        android:elevation="0dp"
+        android:paddingHorizontal="14dp">
 
-        <!-- Row 1: Pagination Pager (Hanya tampil saat multi-halaman) -->
-        <LinearLayout
-            android:id="@+id/layout_pagination"
+        <!-- Kiri: Pagination Prev -->
+        <TextView
+            android:id="@+id/btn_prev_page"
             android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:layout_gravity="center_horizontal"
-            android:layout_marginBottom="8dp"
-            android:background="@drawable/bg_floating_pagination"
-            android:elevation="2dp"
+            android:layout_height="36dp"
+            android:minWidth="68dp"
+            android:background="@drawable/bg_floating_page_button"
+            android:clickable="true"
+            android:focusable="true"
+            android:nextFocusUp="@+id/rv_anime_grid"
+            android:nextFocusRight="@+id/btn_status_power"
             android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingHorizontal="4dp"
-            android:paddingVertical="2dp">
+            android:paddingHorizontal="10dp"
+            android:drawableStart="@drawable/ic_chevron_left"
+            android:drawablePadding="3dp"
+            android:drawableTint="@color/text_secondary"
+            android:text="Prev"
+            android:textColor="@color/text_secondary"
+            android:textSize="@dimen/text_caption"
+            android:fontFamily="sans-serif-medium" />
 
-            <TextView
-                android:id="@+id/btn_prev_page"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:background="@drawable/bg_floating_page_button"
-                android:clickable="true"
-                android:focusable="true"
-                android:foreground="?attr/selectableItemBackground"
-                android:nextFocusUp="@+id/rv_anime_grid"
-                android:nextFocusRight="@+id/btn_next_page"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="« 前へ · SEBELUMNYA"
-                android:textColor="@color/text_secondary"
-                android:textSize="@dimen/text_badge"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/tv_page_indicator"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:layout_marginHorizontal="6dp"
-                android:background="@drawable/bg_floating_page_indicator"
-                android:gravity="center"
-                android:paddingHorizontal="10dp"
-                android:text="第 1 頁 / Hal 1"
-                android:textColor="@color/accent_cyan"
-                android:textSize="@dimen/text_badge"
-                android:fontFamily="sans-serif-medium" />
-
-            <TextView
-                android:id="@+id/btn_next_page"
-                android:layout_width="wrap_content"
-                android:layout_height="match_parent"
-                android:background="@drawable/bg_floating_page_button"
-                android:clickable="true"
-                android:focusable="true"
-                android:foreground="?attr/selectableItemBackground"
-                android:nextFocusUp="@+id/rv_anime_grid"
-                android:nextFocusLeft="@+id/btn_prev_page"
-                android:gravity="center"
-                android:paddingHorizontal="12dp"
-                android:text="次へ · BERIKUTNYA »"
-                android:textColor="@color/text_secondary"
-                android:textSize="@dimen/text_badge"
-                android:fontFamily="sans-serif-medium" />
-        </LinearLayout>
-
-        <!-- Row 2: Search Box + Server Status Core + Menu Toggle -->
+        <!-- Tengah: Backend Status + Menu -->
         <LinearLayout
             android:id="@+id/layout_dock_actions"
-            android:layout_width="match_parent"
-            android:layout_height="38dp"
+            android:layout_width="0dp"
+            android:layout_height="36dp"
+            android:layout_weight="1"
             android:orientation="horizontal"
-            android:gravity="center_vertical">
-
-            <!-- Fluid Search Bar (Clean Anime Terminal Style) -->
-            <LinearLayout
-                android:id="@+id/layout_search_box"
-                android:layout_width="0dp"
-                android:layout_height="38dp"
-                android:layout_weight="1"
-                android:background="@drawable/bg_search_box"
-                android:gravity="center_vertical"
-                android:paddingHorizontal="10dp"
-                android:layout_marginEnd="8dp">
-
-                <EditText
-                    android:id="@+id/et_search"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:background="@null"
-                    android:drawableStart="@drawable/ic_search"
-                    android:drawablePadding="6dp"
-                    android:drawableTint="#64748B"
-                    android:paddingStart="2dp"
-                    android:hint="「 アニメ検索 · CARI / :COMMAND 」"
-                    android:textColorHint="@color/text_hint"
-                    android:textColor="@color/text_primary"
-                    android:textSize="@dimen/text_body_medium"
-                    android:fontFamily="sans-serif"
-                    android:imeOptions="actionSearch"
-                    android:inputType="text"
-                    android:singleLine="true" />
-
-                <!-- Clear Search Button -->
-                <TextView
-                    android:id="@+id/btn_clear_search"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:gravity="center"
-                    android:drawableStart="@drawable/ic_close"
-                    android:drawableTint="#64748B"
-                    android:padding="4dp"
-                    android:visibility="gone"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:background="?attr/selectableItemBackgroundBorderless" />
-            </LinearLayout>
+            android:gravity="center">
 
             <!-- Status Online Server Core Beacon -->
             <ImageView
                 android:id="@+id/btn_status_power"
-                android:layout_width="38dp"
-                android:layout_height="38dp"
+                android:layout_width="36dp"
+                android:layout_height="36dp"
                 android:background="@drawable/bg_status_pill"
                 android:clickable="true"
                 android:focusable="true"
-                android:foreground="?attr/selectableItemBackgroundBorderless"
                 android:padding="8dp"
                 android:src="@drawable/ic_server"
                 app:tint="#00E676"
                 android:layout_marginEnd="8dp"
                 android:contentDescription="Status Backend Server" />
 
-            <!-- Header Quick Menu Button -->
+            <!-- Quick Menu Button -->
             <TextView
                 android:id="@+id/btn_toggle_menu"
                 android:layout_width="wrap_content"
-                android:layout_height="38dp"
+                android:layout_height="36dp"
                 android:background="@drawable/bg_menu_toggle"
                 android:clickable="true"
                 android:focusable="true"
-                android:foreground="?attr/selectableItemBackground"
-                android:nextFocusDown="@+id/btn_tab_musim"
+                android:nextFocusUp="@+id/rv_anime_grid"
+                android:nextFocusLeft="@+id/btn_status_power"
+                android:nextFocusRight="@+id/btn_next_page"
                 android:gravity="center"
-                android:paddingHorizontal="10dp"
+                android:paddingHorizontal="12dp"
                 android:drawableStart="@drawable/ic_more_vert"
                 android:drawablePadding="4dp"
                 android:drawableTint="#00F0FF"
-                android:text="[ メニュー · MENU ]"
+                android:text="Menu"
                 android:textColor="@color/text_primary"
                 android:textSize="@dimen/text_caption"
                 android:fontFamily="sans-serif-medium" />
         </LinearLayout>
+
+        <!-- Kanan: Pagination Next -->
+        <TextView
+            android:id="@+id/btn_next_page"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:minWidth="68dp"
+            android:background="@drawable/bg_floating_page_button"
+            android:clickable="true"
+            android:focusable="true"
+            android:nextFocusUp="@+id/rv_anime_grid"
+            android:nextFocusLeft="@+id/btn_toggle_menu"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:drawableEnd="@drawable/ic_chevron_right"
+            android:drawablePadding="3dp"
+            android:drawableTint="@color/text_secondary"
+            android:text="Next"
+            android:textColor="@color/text_secondary"
+            android:textSize="@dimen/text_caption"
+            android:fontFamily="sans-serif-medium" />
     </LinearLayout>
 </LinearLayout>

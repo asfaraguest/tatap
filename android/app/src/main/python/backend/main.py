@@ -3047,24 +3047,35 @@ async def api_translate_sub_chunk(body: dict = None):
         clean_mode = clean_m or "gtx+"
 
     norm_cues = []
+    draft_cues = []
+    all_have_draft = True
     for c in raw_cues:
         if isinstance(c, dict):
             s = float(c.get("start") or 0.0)
             e = float(c.get("end") or 0.0)
             txt = str(c.get("text") or c.get("html") or c.get("plain") or "").strip()
+            d_txt = str(c.get("draft") or "").strip()
             norm_cues.append({"start": s, "end": e, "text": txt})
+            if d_txt:
+                draft_cues.append({"start": s, "end": e, "text": d_txt})
+            else:
+                all_have_draft = False
 
     if not norm_cues:
         return fail("Tidak ada cues valid untuk diterjemahkan")
 
     try:
-        tier = await _translate_with_fallback(norm_cues, src, tgt, requested_mode=clean_mode)
+        if all_have_draft and len(draft_cues) == len(norm_cues):
+            tier = await _translate_with_fallback(norm_cues, src, tgt, requested_mode=clean_mode, draft_cues=draft_cues)
+        else:
+            tier = await _translate_with_fallback(norm_cues, src, tgt, requested_mode=clean_mode)
         out_cues = tier.get("cues") or norm_cues
         return ok({
             "cues": out_cues,
             "tier": str(tier.get("level") or clean_mode),
             "engine": str(tier.get("engine") or clean_mode),
             "model": str(tier.get("model") or ""),
+            "mode": str(tier.get("mode") or ""),
             "count": len(out_cues),
             "error": str(tier.get("error") or ""),
             "ai_failed": bool(tier.get("ai_failed"))
@@ -3139,19 +3150,49 @@ async def _translate_sub_job(url, referer, src, lang, key_llm, key_gtxplus, fetc
         text = await fetcher(url, referer)
     except Exception as e:
         raise HTTPException(status_code=502, detail=f"gagal mengambil subtitle: {e}")
+    draft_cues = None
+    had_cached_gtxplus = False
     try:
         from api.translate import parse_vtt, build_vtt, build_bilingual_vtt, merge_overlapping_cues
         raw_cues = parse_vtt(text)
         cues = merge_overlapping_cues(raw_cues)
         if not cues:
             return text, {"level": "source", "error": "Subtitle kosong atau format tidak didukung"}
-        tier = await _translate_with_fallback(cues, src, lang, requested_mode=requested_mode)
+
+        # Pada mode AI 2-tahap, manfaatkan cache GTX+ jika sudah ada (0 detik Tahap 1)
+        if requested_mode == "ai" and key_gtxplus:
+            try:
+                cached_gtx = await _get_validated_subtitle_cache(key_gtxplus, lang=lang)
+                if cached_gtx:
+                    parsed_draft = merge_overlapping_cues(parse_vtt(cached_gtx))
+                    if len(parsed_draft) == len(cues):
+                        draft_cues = parsed_draft
+                        had_cached_gtxplus = True
+            except Exception:
+                pass
+
+        if draft_cues is not None:
+            tier = await _translate_with_fallback(cues, src, lang, requested_mode=requested_mode, draft_cues=draft_cues)
+        else:
+            tier = await _translate_with_fallback(cues, src, lang, requested_mode=requested_mode)
+        fresh_draft = tier.pop("_draft_cues", None)
+
         if is_dual:
             new_text = build_bilingual_vtt(tier["cues"], cues)
         else:
             new_text = build_vtt(tier["cues"])
     except Exception as e:
         return text, {"cues": None, "level": "source", "error": str(e)}
+
+    # Simpan draf GTX+ yang baru dihasilkan pada Tahap 1 agar cache GTX+ ikut hangat
+    if fresh_draft and not had_cached_gtxplus and not is_dual:
+        try:
+            draft_vtt = build_vtt(fresh_draft)
+            if (lang or "").lower() != "id" or _is_valid_id_subtitle(draft_vtt):
+                await set_subtitle_cache(key_gtxplus, draft_vtt)
+                await set_subtitle_cache(key_gtx, draft_vtt)
+        except Exception:
+            pass
 
     lvl = tier.get("level")
     # PENTING: Dilarang menyimpan teks sumber (untranslated) atau hasil kaku MyMemory ke dalam cache berkualitas tinggi
@@ -3170,12 +3211,12 @@ async def _translate_sub_job(url, referer, src, lang, key_llm, key_gtxplus, fetc
     return new_text, tier
 
 
-async def _translate_with_fallback(cues, src, tgt, requested_mode="gtx"):
+async def _translate_with_fallback(cues, src, tgt, requested_mode="gtx", draft_cues=None):
     """Multi-tier translate dengan penanganan prioritas sesuai mode yang diminta:
-    Mode AI:
-      1. AI Fansub LLM (jika aktif)
-      2. Fallback: Google Translate GTX+ (Smart Fansub & Scene Detection)
-      3. Fallback: Google Translate GTX murni
+    Mode AI (2-Tahap GTX+ -> AI TLC):
+      1. Tahap 1: Google Translate GTX+ (instan) untuk draf awal (kecuali draft_cues sudah disediakan)
+      2. Tahap 2: AI Fansub TLC (jika aktif) mengoreksi kalimat/kata aneh berdasarkan (EN || GTX+)
+      3. Fallback instan: draf GTX+ dari Tahap 1 (tanpa panggilan ulang), atau GTX murni bila Tahap 1 gagal
     Mode GTX+ / AIGTX:
       1. Google Translate GTX+ (Smart Fansub & Scene Detection)
       2. Fallback: AI Fansub LLM (jika aktif)
@@ -3190,31 +3231,54 @@ async def _translate_with_fallback(cues, src, tgt, requested_mode="gtx"):
     last_err = ""
 
     if requested_mode == "ai":
-        # 1. Coba AI Fansub jika ada API key atau LLM lokal
+        # Tahap 1: Lewatkan ke GTX+ dahulu untuk terjemahan instan (jika belum ada draf)
+        has_valid_draft = bool(draft_cues and len(draft_cues) == len(cues))
+        generated_fresh_draft = False
+        if not has_valid_draft:
+            draft_cues = None
+            try:
+                draft_cues = await call_gtx_translate(cues, src, tgt, mode="gtx+")
+                has_valid_draft = bool(draft_cues and len(draft_cues) == len(cues))
+                generated_fresh_draft = has_valid_draft
+            except Exception as e:
+                last_err = f"GTX+ draft error: {e}"
+                print(f"[TRANSLATE GTX+ DRAFT ERROR] {e}")
+
+        # Tahap 2: Lempar ke AI TLC untuk koreksi kalimat & kata yang terasa aneh
         if await _llm_enabled():
             apikey = await get_setting("translate_apikey", "")
             model = await get_setting("translate_model", "gemini-3.1-flash-lite")
             apiurl = await get_setting("translate_apiurl", "https://generativelanguage.googleapis.com/v1beta/openai")
             custom_prompt = await get_setting("translate_custom_prompt", "")
             try:
-                translated, stats = await call_openai_translate(cues, src, tgt, apikey, model, apiurl, custom_prompt=custom_prompt)
-                return {"cues": translated, "level": "tier3", "engine": "ai", **stats}
+                if has_valid_draft:
+                    translated, stats = await call_openai_translate(
+                        cues, src, tgt, apikey, model, apiurl,
+                        custom_prompt=custom_prompt, draft_cues=draft_cues
+                    )
+                else:
+                    translated, stats = await call_openai_translate(
+                        cues, src, tgt, apikey, model, apiurl,
+                        custom_prompt=custom_prompt
+                    )
+                res = {"cues": translated, "level": "tier3", "engine": "ai", **stats}
+                if generated_fresh_draft:
+                    res["_draft_cues"] = draft_cues
+                return res
             except Exception as e:
-                last_err = f"AI LLM error: {e}"
+                ai_err = f"AI LLM error: {e}"
+                last_err = f"{ai_err} | {last_err}" if last_err else ai_err
                 print(f"[TRANSLATE AI LLM ERROR] {e}")
         else:
-            last_err = "AI LLM belum disetel (masukkan API key di pengaturan)"
-            print(f"[TRANSLATE AI LLM] {last_err}")
+            ai_err = "AI LLM belum disetel (masukkan API key di pengaturan)"
+            last_err = f"{ai_err} | {last_err}" if last_err else ai_err
+            print(f"[TRANSLATE AI LLM] {ai_err}")
 
-        # Fallback ke Google GTX+
-        try:
-            translated = await call_gtx_translate(cues, src, tgt, mode="gtx+")
-            return {"cues": translated, "level": "tier2", "engine": "gtx+", "error": last_err, "ai_failed": True}
-        except Exception as e:
-            last_err = f"{last_err} | GTX+ error: {e}"
-            print(f"[TRANSLATE GTX+ ERROR] {e}")
+        # Fallback instan memakai draf GTX+ yang sudah jadi di Tahap 1 (tanpa request ulang)
+        if has_valid_draft:
+            return {"cues": draft_cues, "level": "tier2", "engine": "gtx+", "error": last_err, "ai_failed": True}
 
-        # Fallback ke Google GTX
+        # Fallback darurat ke Google GTX murni jika Tahap 1 GTX+ ikut gagal
         try:
             translated = await call_gtx_translate(cues, src, tgt, mode="gtx")
             return {"cues": translated, "level": "tier1", "engine": "gtx", "error": last_err, "ai_failed": True}

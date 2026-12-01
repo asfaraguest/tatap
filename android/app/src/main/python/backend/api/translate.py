@@ -466,9 +466,9 @@ FREE_TIER_CATALOG = {
         ],
         "chain": [
             "gemini-3.1-flash-lite",
-            "gemini-3.5-flash",
             "gemini-3.5-flash-lite",
             "gemini-flash-lite-latest",
+            "gemini-3.5-flash",
         ],
     },
     "groq": {
@@ -618,17 +618,31 @@ def detect_provider_from_key(key: str) -> tuple:
     return ("custom", "gemini-3.1-flash-lite", "https://generativelanguage.googleapis.com/v1beta/openai")
 
 
+_MODEL_COOLDOWN = {}  # (prov, model) -> monotonic_until (hindari mengulang model 503/404 di tiap chunk)
+
+
+def _mark_model_cooldown(prov: str, model: str, seconds: float = 180.0):
+    if prov and model:
+        _MODEL_COOLDOWN[(prov, model)] = _time.monotonic() + max(5.0, float(seconds))
+
+
 def _model_chain(prov: str, model: str):
-    """Urutan model yang dicoba; model berikutnya dipakai saat limit/402/404."""
+    """Urutan model yang dicoba; model berikutnya dipakai saat limit/503/402/404.
+    Model yang sedang cooldown (baru gagal 503/429/404) otomatis digeser ke belakang."""
     chain = [model]
     if prov in FREE_TIER_CATALOG:
         chain += FREE_TIER_CATALOG[prov].get("chain", [])
-    seen, out = set(), []
+    seen, healthy, cooled = set(), [], []
+    now = _time.monotonic()
     for m in chain:
         if m and m not in seen:
             seen.add(m)
-            out.append(m)
-    return out
+            until = _MODEL_COOLDOWN.get((prov, m), 0.0)
+            if until > now:
+                cooled.append(m)
+            else:
+                healthy.append(m)
+    return healthy + cooled
 
 
 _FANSUB_PROMPT_ID = """Kamu adalah penerjemah sekaligus editor (TLC/Translation Checker) fansub anime Indonesia berpengalaman. Terjemahkan subtitle {src} menjadi bahasa Indonesia yang sangat luwes, hidup, enak dibaca sekilas, dan adaptif mengikuti situasi adegan (scene) serta kepribadian karakter — BUKAN terjemahan harfiah yang kaku ala mesin penerjemah.
@@ -1024,6 +1038,69 @@ _FANSUB_PROMPT_GENERIC = """You are an experienced anime fansub translator. Tran
 - Keep names, honorifics (-san, -kun, -chan, Senpai, Sensei), skill names and common gamer/anime terms.
 - Keep stutters, interjections and emotional punctuation (?!, ..., ~). Keep the <br> token (line break inside a cue).
 Output format (MANDATORY): one line per input as "N|translation" with the same N, same count and numbering, no merging/splitting, no explanations or markdown."""
+
+_TLC_REFINE_PROMPT_ID = """Kamu adalah editor TLC (Translation Checker) fansub anime Indonesia berpengalaman.
+Setiap baris input berformat: N|teks_sumber_{src} || draf_gtx_indonesia
+Draf GTX+ sudah menerjemahkan dasar kalimat dan kamus anime. Tugasmu:
+1. Bandingkan teks sumber dengan draf GTX+, lalu KOREKSI HANYA baris yang kalimat, idiom, struktur, kata ganti, atau pilihan katanya terasa aneh, kaku, harfiah/calque, atau kurang pas dengan konteks adegan.
+2. Baris yang draf GTX+-nya sudah akurat, alami, dan sesuai nada adegan JANGAN ditulis ulang (lewati saja untuk hemat waktu). Jika semua baris sudah bagus, balas persis: 0|OK
+3. Koreksi wajib memakai Bahasa Indonesia lisan/fansub alami (ZERO kosakata Melayu seperti "awak", "kerana", "ialah", "sahaja", "tak", "tengok", "pula", "jangan risau", "pelik", "comel").
+4. Jaga konsistensi nada adegan:
+   - Adegan formal/kerajaan/militer: pertahankan bahasa baku & sopan ("saya/Anda", "Yang Mulia", "Paduka", "tidak", "sudah") tanpa partikel gaul.
+   - Adegan santai/sekolah/komedi: pakai dialog alami ("aku/kamu", "nggak", "udah", "aja", "banget", "kok", "sih").
+   - Adegan kasar/musuh: pakai nada tegas/kasar wajar ("aku/kau" atau "gue/lo").
+5. Pertahankan nama orang, honorifik (-san, -kun, -chan, -sama, Senpai, Sensei), gagap ("A-Apa?!"), istilah anime/game (dungeon, guild, party, skill, jutsu), dan token <br> persis pada posisinya.
+
+FORMAT KELUARAN (WAJIB):
+- Output HANYA baris yang dikoreksi dengan format: N|teks_indonesia_final (contoh: 1|Kamu nggak apa-apa?)
+- Jika semua baris sudah alami, output persis: 0|OK
+- DILARANG menyertakan teks sumber Inggris, tanda ||, atau penjelasan tambahan."""
+
+_TLC_REFINE_PROMPT_GENERIC = """You are an experienced anime fansub TLC (Translation Checker).
+Each input line has the format: N|source_{src} || draft_{tgt}
+Compare the {src} source with the {tgt} draft and fix ONLY lines with awkward phrasing, literal calques, wrong pronouns, or unnatural words.
+- Skip lines whose draft is already natural and accurate. If all lines are already good, reply only: 0|OK
+- Keep names, honorifics (-san, -kun, -chan, Senpai, Sensei), stutters, punctuation, and <br> line-break tokens.
+Output format (MANDATORY): ONLY corrected lines as "N|final_translation" (or "0|OK"). Do NOT repeat the source text or || separator."""
+
+
+def _tlc_refine_system_prompt(src_name: str, tgt: str, tgt_name: str, custom_prompt: str = "") -> str:
+    """System prompt ringkas untuk Tahap 2 (AI TLC Proofread & Refine draf GTX+)."""
+    cp = (custom_prompt or "").strip()
+    technical_format_rule = (
+        "\n\n==============================\n"
+        "FORMAT KELUARAN TLC (WAJIB):\n"
+        "1. Input berformat: N|teks_sumber || draf_gtx. Output HANYA baris yang dikoreksi: N|teks_final\n"
+        "2. Lewati baris yang sudah bagus; jika semua baris sudah bagus, balas persis: 0|OK\n"
+        "3. DILARANG mengulang teks sumber Inggris atau tanda || pada output.\n"
+        "4. Pertahankan token <br> persis pada posisinya untuk ganti baris.\n"
+        "==============================\n"
+    )
+    if (tgt or "").lower() == "id":
+        src_label = "bahasa Inggris" if (src_name or "").lower() in ("en", "english") else (src_name or "bahasa Inggris")
+        try:
+            base = _TLC_REFINE_PROMPT_ID.format(src=src_label)
+        except (KeyError, IndexError):
+            base = _TLC_REFINE_PROMPT_ID
+        if cp:
+            if len(cp) > 320 or any(k in cp.upper() for k in ("PERAN", "PRINSIP", "PANDUAN", "ATURAN", "ROLE", "SYSTEM")):
+                return (
+                    cp
+                    + "\n\nTUGAS TAMBAHAN (TLC MODE): Input berformat N|teks_sumber || draf_gtx. "
+                    "Gunakan draf GTX+ sebagai acuan awal dan perbaiki kalimat/kata yang terasa aneh sesuai instruksi di atas."
+                    + technical_format_rule
+                )
+            return (
+                base
+                + "\n\nINSTRUKSI KHUSUS & GAYA DARI PENGGUNA (PRIORITAS TINGGI):\n"
+                + cp
+            )
+        return base
+
+    base = _TLC_REFINE_PROMPT_GENERIC.format(src=src_name, tgt=tgt_name)
+    if cp:
+        base += f"\n\nUSER STYLE INSTRUCTIONS (HIGH PRIORITY):\n{cp}"
+    return base
 
 
 def _fansub_system_prompt(src_name: str, tgt: str, tgt_name: str, custom_prompt: str = "") -> str:
@@ -2646,7 +2723,7 @@ _ID_LINE_RE = _re.compile(r"^\s*(?:\*\*)?(\d{1,4})(?:\*\*)?\s*[|｜]\s?(.*)$")
 
 def _parse_id_lines(content: str, valid_ids) -> dict:
     """Parse respons "N|teks" -> {N: teks}. Abaikan reasoning, markdown, ID di luar batch.
-    Jika model mengulang teks sumber (N|source|terjemahan), ambil bagian terakhir."""
+    Jika model mengulang teks sumber (N|source|terjemahan atau N|source || terjemahan), ambil bagian terakhir."""
     if not content:
         return {}
     text = _re.sub(r"<think>.*?</think>", "", content, flags=_re.S | _re.I)
@@ -2658,11 +2735,14 @@ def _parse_id_lines(content: str, valid_ids) -> dict:
             continue
         i = int(m.group(1))
         t = m.group(2).strip()
-        # Jika model mengulang teks input: "1|English text|Terjemahan Indonesia"
-        if "|" in t or "｜" in t:
+        # Jika model mengulang teks input: "1|English text|Terjemahan Indonesia" atau "1|EN || ID"
+        if "||" in t:
+            t = t.split("||")[-1].strip()
+        elif "|" in t or "｜" in t:
             subparts = [p.strip() for p in _re.split(r"[|｜]", t) if p.strip()]
             if len(subparts) >= 2:
                 t = subparts[-1]
+        t = _re.sub(r"^(?:\[(?:ID|DRAFT|FINAL)\]|(?:ID|DRAFT|FINAL)\s*:|->|=>)\s*", "", t, flags=_re.I).strip()
         if i in valid_ids and i not in out and t:
             out[i] = t
     return out
@@ -2692,6 +2772,8 @@ async def _chat_completion(client, apiurl, headers, payload) -> str:
         r = await client.post(endpoint_url, json=payload, headers=headers)
     if r.status_code == 429:
         raise _RateLimited(f"Rate limit (429): {_extract_err(r)}")
+    if r.status_code in (500, 502, 503, 504):
+        raise _RateLimited(f"HTTP {r.status_code}: {_extract_err(r)}")
     if r.status_code in (401, 403):
         raise _FatalLLMError(f"HTTP {r.status_code}: {_extract_err(r)}")
     if r.status_code in (402, 404):
@@ -2715,19 +2797,27 @@ async def _chat_completion(client, apiurl, headers, payload) -> str:
     return content
 
 
-async def call_openai_translate(cues, src, tgt, apikey, model, apiurl, timeout=120.0, fill_with_gtx=True, custom_prompt=None):
-    """Terjemahan gaya fansub via OpenAI-compatible /chat/completions.
+_NON_LEXICAL_CUE_RE = _re.compile(r"[A-Za-z\u00C0-\u024F\u3040-\u30FF\u4E00-\u9FFF]")
 
+
+async def call_openai_translate(cues, src, tgt, apikey, model, apiurl, timeout=120.0, fill_with_gtx=True, custom_prompt=None, draft_cues=None):
+    """Terjemahan & koreksi gaya fansub via OpenAI-compatible /chat/completions.
+
+    - Mode 2-Tahap (draft_cues diberikan): Draf hasil GTX+ disandingkan dengan sumber asli
+      dalam format "N|EN || GTX+" agar AI bertindak sebagai editor TLC untuk mengoreksi
+      kalimat/kata yang terasa aneh tanpa menerjemahkan dari nol.
+    - Mode Langsung (draft_cues=None): Menerjemahkan langsung dari teks sumber.
     - Format ber-ID "N|teks" -> tidak ada pergeseran baris; ID yang hilang di-retry.
     - Batch paralel (per-provider), konteks 4 baris sebelumnya dikirim sebagai referensi.
-    - Rotasi model saat 429/402/404 (mis. Ollama Cloud free: gpt-oss:20b -> gpt-oss:120b).
-    - Cue yang tetap gagal diisi Google GTX (hybrid), bukan membuang seluruh episode.
-    - Mendukung custom_prompt khusus pengguna untuk mengarahkan persona penerjemah.
+    - Rotasi model saat 429/402/404.
+    - Cue yang tetap gagal diisi draf GTX+ (atau call_gtx_translate bila belum ada draf).
 
     Return (translated_cues, stats). Raise RuntimeError kalau tidak ada satu baris pun
-    yang berhasil diterjemahkan LLM.
+    yang berhasil diproses LLM (kecuali seluruh cue berupa tanda baca/non-alfabet).
     """
+    has_draft = bool(draft_cues and len(draft_cues) == len(cues))
     stats = {"provider": "", "model": "", "models": {}, "llm_lines": 0, "gtx_lines": 0,
+             "skipped_lines": 0, "mode": "tlc_refine" if has_draft else "direct",
              "total": len(cues or []), "error": ""}
     if not cues:
         return cues, stats
@@ -2768,7 +2858,10 @@ async def call_openai_translate(cues, src, tgt, apikey, model, apiurl, timeout=1
             custom_prompt = await get_setting("translate_custom_prompt", "")
         except Exception:
             custom_prompt = ""
-    system_prompt = _fansub_system_prompt(src_name, tgt, tgt_name, custom_prompt=custom_prompt or "")
+    if has_draft:
+        system_prompt = _tlc_refine_system_prompt(src_name, tgt, tgt_name, custom_prompt=custom_prompt or "")
+    else:
+        system_prompt = _fansub_system_prompt(src_name, tgt, tgt_name, custom_prompt=custom_prompt or "")
 
     headers = {"Content-Type": "application/json"}
     if apikey:
@@ -2780,7 +2873,17 @@ async def call_openai_translate(cues, src, tgt, apikey, model, apiurl, timeout=1
         headers["X-Title"] = "Tatap"
 
     src_lines = [_prep_line(c["text"]) for c in cues]
+    draft_lines = [_prep_line(d.get("text", "")) for d in draft_cues] if has_draft else None
     n = len(cues)
+
+    # Cue non-alfabet (hanya simbol/tanda baca/angka) tidak perlu dikirim ke LLM saat ada draf GTX+
+    skipped_indices = set()
+    if has_draft:
+        for idx in range(n):
+            if draft_lines[idx] and not _NON_LEXICAL_CUE_RE.search(src_lines[idx]):
+                skipped_indices.add(idx)
+    stats["skipped_lines"] = len(skipped_indices)
+
     B = cfg["batch"]
 
     # Deteksi model penalaran / reasoning / thinking (Nemotron, GPT-OSS, DeepSeek-R1, QwQ, dll.)
@@ -2795,19 +2898,31 @@ async def call_openai_translate(cues, src, tgt, apikey, model, apiurl, timeout=1
              "used": _collections.Counter()}
     sem = _asyncio.Semaphore(cfg["conc"])
     t_start = _time.time()
+    mode_label = "AI TLC Refine (GTX+ -> AI)" if has_draft else "AI Fansub (Direct)"
     log_translate(
-        f"Mulai AI Fansub {n} cues ({src_name} -> {tgt_name}) | Provider: {_PROVIDER_LABEL[prov]} | "
+        f"Mulai {mode_label} {n} cues ({src_name} -> {tgt_name}) | Provider: {_PROVIDER_LABEL[prov]} | "
         f"Model: {' > '.join(state['models'])} | Batches: {len(ranges)} x{B} (paralel {cfg['conc']})"
+        + (f" | Skip trivial: {len(skipped_indices)}" if skipped_indices else "")
     )
 
     def _payload(cur_model, ids, lo):
-        ctx = [src_lines[j] for j in range(max(0, lo - 4), lo)]
+        if has_draft:
+            ctx = [f"{src_lines[j]} -> {draft_lines[j]}" for j in range(max(0, lo - 4), lo)]
+        else:
+            ctx = [src_lines[j] for j in range(max(0, lo - 4), lo)]
         parts = []
         if ctx:
-            parts.append("Konteks (baris sebelumnya, JANGAN diterjemahkan, hanya untuk pemahaman):\n"
+            parts.append("Konteks (baris sebelumnya, JANGAN diubah/dikeluarkan, hanya untuk pemahaman):\n"
                          + "\n".join("- " + x for x in ctx))
-        parts.append(f"Terjemahkan {len(ids)} baris berikut:\n"
-                     + "\n".join(f"{i}|{src_lines[lo + i - 1]}" for i in ids))
+        if has_draft:
+            parts.append(
+                f"Periksa {len(ids)} baris berikut (format N|teks_sumber || draf_gtx). "
+                "Keluarkan HANYA N|teks_perbaikan untuk baris yang aneh/kaku (atau 0|OK bila semua sudah bagus):\n"
+                + "\n".join(f"{i}|{src_lines[lo + i - 1]} || {draft_lines[lo + i - 1]}" for i in ids)
+            )
+        else:
+            parts.append(f"Terjemahkan {len(ids)} baris berikut:\n"
+                         + "\n".join(f"{i}|{src_lines[lo + i - 1]}" for i in ids))
         is_cur_reasoning = any(x in (cur_model or "").lower() for x in (
             "gpt-oss", "nemotron", "deepseek-r1", "qwq", "o1-", "o3-", "reason", "thinking"
         ))
@@ -2815,25 +2930,38 @@ async def call_openai_translate(cues, src, tgt, apikey, model, apiurl, timeout=1
         if is_cur_reasoning:
             user_body = "JANGAN sertakan penalaran/thinking panjang. Langsung keluarkan format N|terjemahan secara ringkas.\n\n" + user_body
             calc_tokens = min(8192, max(3072, len(ids) * 90 + 2500))
+        elif has_draft:
+            calc_tokens = min(4096, max(512, len(ids) * 45 + 256))
         else:
             calc_tokens = min(8192, max(1024, len(ids) * 75 + 500))
         p = {
             "model": cur_model,
             "messages": [{"role": "system", "content": system_prompt},
                          {"role": "user", "content": user_body}],
-            "temperature": 0.3,
+            "temperature": 0.25 if has_draft else 0.3,
             "max_tokens": calc_tokens,
         }
         if is_cur_reasoning:
             p["reasoning_effort"] = "low"
             if prov == "groq":
                 p["reasoning_format"] = "hidden"
+        elif prov == "google":
+            # Matikan hidden thinking latency pada Gemini Flash agar respon TLC instan (< 3s)
+            p["reasoning_effort"] = "none"
         return p
+
+    def _is_tlc_noop_ok(raw_content: str) -> bool:
+        txt = _re.sub(r"<think>.*?</think>", "", raw_content or "", flags=_re.S | _re.I).strip()
+        txt = _re.sub(r"```[a-zA-Z]*", "", txt).strip()
+        return bool(_re.match(r"^(?:0\s*[|｜]\s*)?(?:OK|NONE|GOOD|ALL\s+OK|TIDAK\s+ADA)[.!]*$", txt, _re.I))
 
     async def run_batch(bidx, lo, hi, client):
         async with sem:
             got = {}
-            pending = list(range(1, hi - lo + 1))
+            tlc_noop = False
+            pending = [i for i in range(1, hi - lo + 1) if (lo + i - 1) not in skipped_indices]
+            if not pending:
+                return {}
             attempts = 0
             t_b = _time.time()
             while pending and attempts < 4 and not state["fatal"] and state["models"]:
@@ -2842,76 +2970,113 @@ async def call_openai_translate(cues, src, tgt, apikey, model, apiurl, timeout=1
                 try:
                     content = await _chat_completion(client, apiurl, headers, _payload(cur_model, pending, lo))
                     parsed = _parse_id_lines(content, set(pending))
-                    got.update(parsed)
-                    state["used"][cur_model] += len(parsed)
-                    pending = [i for i in pending if i not in got]
-                    if not parsed:
+                    if parsed:
+                        got.update(parsed)
+                        state["used"][cur_model] += len(parsed)
+                        if has_draft:
+                            # Mode selektif TLC: 1 pass sudah cukup, baris yang tidak diubah tetap memakai draf GTX+
+                            pending = []
+                        else:
+                            pending = [i for i in pending if i not in got]
+                    elif has_draft and _is_tlc_noop_ok(content):
+                        tlc_noop = True
+                        state["used"][cur_model] += 0
+                        pending = []
+                    else:
                         state["last_err"] = f"{cur_model}: respon kosong / format tidak sesuai"
                 except _FatalLLMError as e:
                     state["fatal"] = str(e)
                     state["last_err"] = str(e)
                 except (_ModelUnavailable, _RateLimited) as e:
                     state["last_err"] = f"{cur_model}: {e}"
+                    cd_sec = 1800.0 if isinstance(e, _ModelUnavailable) else 180.0
+                    _mark_model_cooldown(prov, cur_model, cd_sec)
                     only_one = len(state["models"]) == 1
                     if isinstance(e, _RateLimited) and only_one:
-                        await _asyncio.sleep(2.0 * attempts + 1.0)
+                        await _asyncio.sleep(1.5 * attempts + 0.5)
                         continue
                     if cur_model in state["models"] and not only_one:
                         state["models"].remove(cur_model)
-                        log_translate(f"Model {cur_model} tidak tersedia/limit -> pindah ke {state['models'][0]}")
+                        log_translate(f"Model {cur_model} tidak tersedia/sibuk -> pindah ke {state['models'][0]}")
                     elif only_one:
                         state["models"].clear()
+                except _httpx.TimeoutException as e:
+                    state["last_err"] = f"{cur_model}: timeout ({e})"
+                    _mark_model_cooldown(prov, cur_model, 120.0)
+                    if len(state["models"]) > 1:
+                        state["models"].remove(cur_model)
+                        log_translate(f"Model {cur_model} lambat/timeout -> pindah ke {state['models'][0]}")
+                    else:
+                        await _asyncio.sleep(0.5)
                 except Exception as e:
                     state["last_err"] = f"{cur_model}: {e}"
                     await _asyncio.sleep(1.0 * attempts)
+            target_cnt = sum(1 for k in range(lo, hi) if k not in skipped_indices)
             log_translate(
-                f"Batch {bidx + 1}/{len(ranges)}: {len(got)}/{hi - lo} baris AI dalam {_time.time() - t_b:.1f}s"
-                + (f" (sisa {len(pending)} -> GTX)" if pending else "")
+                f"Batch {bidx + 1}/{len(ranges)}: {len(got)}/{target_cnt} baris {'dikoreksi AI' if has_draft else 'AI'} dalam {_time.time() - t_b:.1f}s"
+                + (" (semua draf GTX+ sudah bagus)" if tlc_noop else (f" (sisa {len(pending)} -> {'draf GTX+' if has_draft else 'GTX'})" if pending else ""))
             )
-            return {lo + i - 1: got[i] for i in got}
+            return {"edits": {lo + i - 1: got[i] for i in got}, "tlc_noop": tlc_noop}
 
     results = {}
-    timeout_cfg = _httpx.Timeout(timeout, connect=20.0)
-    async with _httpx.AsyncClient(timeout=timeout_cfg, trust_env=True) as client:
-        parts = await _asyncio.gather(*[run_batch(b, lo, hi, client) for b, (lo, hi) in enumerate(ranges)])
-    for p in parts:
-        results.update(p)
+    any_tlc_noop = False
+    if len(skipped_indices) < n:
+        req_timeout = min(float(timeout or 120.0), 15.0) if (has_draft and not is_reasoning_target) else float(timeout or 120.0)
+        timeout_cfg = _httpx.Timeout(req_timeout, connect=10.0)
+        async with _httpx.AsyncClient(timeout=timeout_cfg, trust_env=True) as client:
+            parts = await _asyncio.gather(*[run_batch(b, lo, hi, client) for b, (lo, hi) in enumerate(ranges)])
+        for p in parts:
+            if isinstance(p, dict) and "edits" in p:
+                results.update(p["edits"])
+                if p.get("tlc_noop"):
+                    any_tlc_noop = True
+            elif isinstance(p, dict):
+                results.update(p)
 
-    if not results:
+    if not results and not any_tlc_noop and len(skipped_indices) < n:
         err = state["fatal"] or state["last_err"] or "Model tidak menghasilkan terjemahan"
-        log_translate(f"AI Fansub GAGAL total: {err}")
+        log_translate(f"{mode_label} GAGAL total: {err}")
         raise RuntimeError(err)
 
-    missing = [i for i in range(n) if i not in results]
+    missing = [i for i in range(n) if i not in results and i not in skipped_indices]
     gtx_filled = {}
-    if missing and fill_with_gtx:
-        try:
-            sub = await call_gtx_translate([cues[i] for i in missing], src, tgt)
-            gtx_filled = {i: sub[k]["text"] for k, i in enumerate(missing)}
-        except Exception as e:
-            log_translate(f"Isi GTX untuk {len(missing)} cue gagal: {e}")
+    if missing:
+        if has_draft:
+            # Draf GTX+ sudah tersedia dari Tahap 1 — pakai langsung tanpa request ulang
+            gtx_filled = {i: draft_cues[i]["text"] for i in missing}
+        elif fill_with_gtx:
+            try:
+                sub = await call_gtx_translate([cues[i] for i in missing], src, tgt)
+                gtx_filled = {i: sub[k]["text"] for k, i in enumerate(missing)}
+            except Exception as e:
+                log_translate(f"Isi GTX untuk {len(missing)} cue gagal: {e}")
 
-    out = []
+    raw_out = []
     for i, c in enumerate(cues):
         if i in results:
             txt = _restore_line(results[i])
+        elif i in skipped_indices and has_draft:
+            txt = draft_cues[i]["text"]
         else:
             txt = gtx_filled.get(i, c["text"])
-        if (tgt or "").lower() == "id":
-            txt = _sanitize_fansub_id(txt)
-        out.append({"start": c["start"], "end": c["end"], "text": txt or c["text"]})
+        raw_out.append({"start": c["start"], "end": c["end"], "text": txt or c["text"]})
+
+    if (tgt or "").lower() == "id":
+        out = sanitize_cues_with_context(raw_out, mode="fansub", window=3)
+    else:
+        out = raw_out
 
     used = state["used"]
     stats.update({
         "model": used.most_common(1)[0][0] if used else model,
         "models": dict(used),
         "llm_lines": len(results),
-        "gtx_lines": len(gtx_filled),
+        "gtx_lines": len(gtx_filled) + len(skipped_indices),
         "error": state["last_err"] if missing else "",
     })
     log_translate(
-        f"AI Fansub selesai {n} cues dalam {_time.time() - t_start:.1f}s | AI: {len(results)} | "
-        f"GTX: {len(gtx_filled)} | model: {dict(used)}"
+        f"{mode_label} selesai {n} cues dalam {_time.time() - t_start:.1f}s | AI: {len(results)} | "
+        f"GTX+: {len(gtx_filled) + len(skipped_indices)} | model: {dict(used)}"
     )
     return out, stats
 

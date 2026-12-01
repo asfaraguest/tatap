@@ -895,13 +895,14 @@
       <!-- Custom Prompt Card -->
       <div class="ai-glass-card">
         <div class="ai-field-header-row">
-          <label for="ai-input-prompt" class="ai-field-label">Custom Persona &amp; Gaya Terjemahan Fansub:</label>
+          <label for="ai-input-prompt" class="ai-field-label">Custom Persona &amp; Gaya Koreksi AI (TLC Mode):</label>
           <span class="ai-badge-priority">PROMPT KUSTOM</span>
         </div>
-        <div class="ai-field-desc">Arahkan gaya bahasa (santai/baku), kata ganti (aku-kamu / lo-gue), honorifik (-san/-kun), atau istilah anime khusus:</div>
-        <textarea id="ai-input-prompt" class="ai-textarea" rows="3" placeholder="Contoh: Terjemahkan dengan gaya santai anak muda. Gunakan kata ganti 'aku-kamu'. Jangan terjemahkan istilah jurus atau teknik bertarung."></textarea>
+        <div class="ai-field-desc">AI bertugas mengoreksi kalimat &amp; kata aneh dari draf instan GTX+. Arahkan gaya koreksi (santai/baku), kata ganti (aku-kamu / lo-gue), honorifik, atau istilah anime:</div>
+        <textarea id="ai-input-prompt" class="ai-textarea" rows="3" placeholder="Contoh: Koreksi kalimat draf GTX+ yang kaku menjadi dialog santai anak muda (aku-kamu). Pertahankan honorifik (-san/-kun) dan istilah jurus bertarung."></textarea>
         <div class="ai-prompt-presets">
           <span class="ai-prompt-presets-label">Template Cepat:</span>
+          <button type="button" class="btn-prompt-tpl" id="btn-tpl-smartscene">🎭 Smart Scene</button>
           <button type="button" class="btn-prompt-tpl" id="btn-tpl-casual">⚡ Gaya Gaul / Santai</button>
           <button type="button" class="btn-prompt-tpl" id="btn-tpl-formal">🏛️ Baku &amp; Sopan</button>
           <button type="button" class="btn-prompt-tpl" id="btn-tpl-wibu">🎌 Honorifik &amp; Jurus</button>

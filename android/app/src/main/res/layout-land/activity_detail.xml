@@ -22,14 +22,15 @@
 
         <ImageButton
             android:id="@+id/btn_back"
-            android:layout_width="38dp"
-            android:layout_height="38dp"
-            android:background="?attr/selectableItemBackgroundBorderless"
-            android:src="@android:drawable/ic_menu_revert"
+            android:layout_width="40dp"
+            android:layout_height="40dp"
+            android:padding="10dp"
+            android:background="@drawable/bg_btn_back"
+            android:src="@drawable/ic_arrow_back"
             android:focusable="true"
             android:nextFocusDown="@+id/btn_quick_play"
             android:nextFocusRight="@+id/rv_detail_seasons"
-            app:tint="#F1F5F9"
+            app:tint="@color/text_primary"
             android:contentDescription="Kembali" />
 
         <TextView

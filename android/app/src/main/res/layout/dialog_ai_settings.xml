@@ -219,11 +219,11 @@
                 android:singleLine="true"
                 android:layout_marginBottom="12dp" />
 
-            <!-- Custom Prompt AI Fansub Field -->
+            <!-- Custom Prompt AI TLC Field -->
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Custom Prompt AI Fansub (Gaya &amp; Persona):"
+                android:text="Custom Prompt AI TLC (Gaya Koreksi &amp; Persona):"
                 android:textColor="#8892B0"
                 android:textSize="11.5sp"
                 android:layout_marginBottom="2dp" />
@@ -231,7 +231,7 @@
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="Arahkan persona penerjemah, gaya bahasa (santai/baku), atau istilah anime khusus:"
+                android:text="AI mengoreksi kalimat/kata aneh dari draf instan GTX+. Arahkan gaya koreksi (santai/baku) atau istilah anime:"
                 android:textColor="#5A6578"
                 android:textSize="10sp"
                 android:layout_marginBottom="4dp" />
@@ -244,7 +244,7 @@
                 android:maxHeight="96dp"
                 android:gravity="top|start"
                 android:background="@drawable/bg_input_field"
-                android:hint="Contoh: Terjemahkan dengan gaya santai &amp; gaul. Gunakan 'aku-kamu'. Jangan terjemahkan istilah jurus..."
+                android:hint="Contoh: Koreksi kalimat draf GTX+ yang kaku jadi santai ('aku-kamu'). Pertahankan honorifik &amp; istilah jurus..."
                 android:textColorHint="#5A6578"
                 android:textColor="#F1F5F9"
                 android:textSize="11.5sp"
@@ -264,15 +264,28 @@
                 android:layout_marginBottom="14dp">
 
                 <Button
+                    android:id="@+id/btn_prompt_preset_smartscene"
+                    android:layout_width="0dp"
+                    android:layout_height="30dp"
+                    android:layout_weight="1.15"
+                    android:layout_marginEnd="3dp"
+                    android:paddingHorizontal="2dp"
+                    android:text="Scene"
+                    android:textColor="#00F0FF"
+                    android:backgroundTint="#161922"
+                    android:textSize="9.5sp" />
+
+                <Button
                     android:id="@+id/btn_prompt_preset_casual"
                     android:layout_width="0dp"
                     android:layout_height="30dp"
                     android:layout_weight="1"
                     android:layout_marginEnd="3dp"
+                    android:paddingHorizontal="2dp"
                     android:text="Santai"
                     android:textColor="#FFFFFF"
                     android:backgroundTint="#161922"
-                    android:textSize="10sp" />
+                    android:textSize="9.5sp" />
 
                 <Button
                     android:id="@+id/btn_prompt_preset_formal"
@@ -280,10 +293,11 @@
                     android:layout_height="30dp"
                     android:layout_weight="1"
                     android:layout_marginEnd="3dp"
+                    android:paddingHorizontal="2dp"
                     android:text="Baku"
                     android:textColor="#FFFFFF"
                     android:backgroundTint="#161922"
-                    android:textSize="10sp" />
+                    android:textSize="9.5sp" />
 
                 <Button
                     android:id="@+id/btn_prompt_preset_wibu"
@@ -291,20 +305,22 @@
                     android:layout_height="30dp"
                     android:layout_weight="1"
                     android:layout_marginEnd="3dp"
+                    android:paddingHorizontal="2dp"
                     android:text="Jurus"
                     android:textColor="#FFFFFF"
                     android:backgroundTint="#161922"
-                    android:textSize="10sp" />
+                    android:textSize="9.5sp" />
 
                 <Button
                     android:id="@+id/btn_prompt_preset_reset"
                     android:layout_width="0dp"
                     android:layout_height="30dp"
                     android:layout_weight="1"
+                    android:paddingHorizontal="2dp"
                     android:text="Reset"
                     android:textColor="#EF4444"
                     android:backgroundTint="#161922"
-                    android:textSize="10sp" />
+                    android:textSize="9.5sp" />
             </LinearLayout>
 
             <!-- Action Buttons -->
